@@ -1,0 +1,16 @@
+
+# macOS & Python
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+.venv_py39_bak/
+
+# PyInstaller & DMG build outputs
+build/
+dist/
+*.spec
+*.dmg
+
+# Local runtime config
+config.json

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bgPlate" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#20232c" />
+      <stop offset="100%" stop-color="#15171e" />
+    </linearGradient>
+    <linearGradient id="onTrack" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1b9449" />
+      <stop offset="100%" stop-color="#28b860" />
+    </linearGradient>
+    <filter id="knobShadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.36" />
+    </filter>
+  </defs>
+
+  <!-- キャンバスいっぱいに大きく広げた角丸スクワークル -->
+  <rect x="24" y="24" width="976" height="976" rx="236" fill="url(#bgPlate)" stroke="#0d0f14" stroke-width="12" />
+  <rect x="31" y="31" width="962" height="962" rx="229" fill="none" stroke="#ffffff" stroke-opacity="0.07" stroke-width="4" />
+
+  <!-- 上段：緑トラック＋白丸（少し大きめに調整） -->
+  <rect x="196" y="236" width="632" height="236" rx="118" fill="url(#onTrack)" />
+  <circle cx="710" cy="354" r="92" fill="#f8fafc" filter="url(#knobShadow)" />
+
+  <!-- 下段：暗めトラック＋グレー丸 -->
+  <rect x="196" y="552" width="632" height="236" rx="118" fill="#2b2f3b" />
+  <circle cx="314" cy="670" r="92" fill="#b8beca" filter="url(#knobShadow)" />
+</svg>

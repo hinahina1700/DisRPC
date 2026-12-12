@@ -1,7 +1,6 @@
 import threading
 import time
 import tkinter as tk
-import webbrowser
 from tkinter import filedialog
 
 import customtkinter as ctk
@@ -9,7 +8,6 @@ import customtkinter as ctk
 from app.config_manager import AppConfig, AppRule, ButtonItem, StatusProfile, load_config, save_config
 from app.discord_client import DiscordRPCManager
 from app.image_helper import save_local_copy
-from app.updater import APP_VERSION, check_for_updates
 from app.watchers.mac_app import get_frontmost_app_name, get_running_app_names
 
 ctk.set_appearance_mode("dark")
@@ -52,71 +50,6 @@ def _find_matching_rule(config: AppConfig, front_app: str, running_apps: list[st
     if front_matches:
         return front_matches[0]
     return None
-
-
-class SplashScreen(ctk.CTk):
-    """起動時に表示するスプラッシュ画面。"""
-
-    def __init__(self, on_finished):
-        super().__init__()
-        self.on_finished = on_finished
-        self._finished = False
-
-        self.overrideredirect(True)
-        self.geometry("380x220")
-        self._center_window()
-
-        frame = ctk.CTkFrame(self, corner_radius=16, border_width=1, border_color="#2c3e50")
-        frame.pack(fill="both", expand=True, padx=8, pady=8)
-
-        ctk.CTkLabel(
-            frame,
-            text="DisRPC",
-            font=ctk.CTkFont(size=28, weight="bold"),
-            text_color="#60a5fa",
-        ).pack(pady=(34, 2))
-
-        ctk.CTkLabel(
-            frame,
-            text=f"by 17Loom  •  v{APP_VERSION}",
-            font=ctk.CTkFont(size=12),
-            text_color="#94a3b8",
-        ).pack(pady=(0, 18))
-
-        self.status_lbl = ctk.CTkLabel(
-            frame,
-            text="初期化中...",
-            font=ctk.CTkFont(size=12),
-            text_color="#cbd5e1",
-        )
-        self.status_lbl.pack(pady=(0, 8))
-
-        self.progress = ctk.CTkProgressBar(frame, width=240, mode="indeterminate")
-        self.progress.pack()
-        self.progress.start()
-
-        self.after(150, lambda: self.status_lbl.configure(text="設定と連動ルールを読み込み中..."))
-        self.after(950, self._finish)
-
-    def _center_window(self):
-        self.update_idletasks()
-        w, h = 380, 220
-        sw = self.winfo_screenwidth()
-        sh = self.winfo_screenheight()
-        x = max(0, (sw - w) // 2)
-        y = max(0, (sh - h) // 2)
-        self.geometry(f"{w}x{h}+{x}+{y}")
-
-    def _finish(self):
-        if self._finished:
-            return
-        self._finished = True
-        try:
-            self.progress.stop()
-        except Exception:
-            pass
-        self.destroy()
-        self.on_finished()
 
 
 class RuleEditorWindow(ctk.CTkToplevel):
@@ -325,15 +258,14 @@ class RulesManagerWindow(ctk.CTkToplevel):
 class DesktopRPCApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title(f"DisRPC  •  v{APP_VERSION}")
-        self.geometry("620x760")
-        self.minsize(560, 700)
+        self.title("Discord RPC Studio")
+        self.geometry("620x740")
+        self.minsize(560, 680)
 
         self.rpc_manager = DiscordRPCManager()
         self.config: AppConfig = load_config()
         self._stop_event = threading.Event()
         self._current_front_app: str = ""
-        self._update_url: str = ""
 
         self._build_ui()
         self._load_into_form()
@@ -342,18 +274,7 @@ class DesktopRPCApp(ctk.CTk):
         self._bg_thread = threading.Thread(target=self._background_loop, daemon=True)
         self._bg_thread.start()
 
-        check_for_updates(self, self._on_update_available)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-
-    def _on_update_available(self, latest_version: str, release_url: str, notes: str):
-        self._update_url = release_url
-        detail = f" ({notes})" if notes else ""
-        self.update_label.configure(text=f"新しいバージョン v{latest_version} が公開されています{detail}")
-        self.update_banner.pack(fill="x", padx=14, pady=(0, 6), before=self.watch_bar)
-
-    def _open_update_url(self):
-        if self._update_url:
-            webbrowser.open(self._update_url)
 
     def _build_ui(self):
         header = ctk.CTkFrame(self, corner_radius=10)
@@ -373,39 +294,23 @@ class DesktopRPCApp(ctk.CTk):
         self.auto_watch_var = ctk.BooleanVar(value=True)
         ctk.CTkSwitch(header, text="自動連動", variable=self.auto_watch_var).pack(side="right", padx=(0, 6))
 
-        self.update_banner = ctk.CTkFrame(self, corner_radius=10, fg_color="#1e3a5f")
-        self.update_label = ctk.CTkLabel(
-            self.update_banner,
-            text="",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color="#bae6fd",
-        )
-        self.update_label.pack(side="left", padx=12, pady=7)
-        ctk.CTkButton(
-            self.update_banner,
-            text="ダウンロード先を開く",
-            width=130,
-            height=26,
-            command=self._open_update_url,
-        ).pack(side="right", padx=10, pady=6)
-
-        self.watch_bar = ctk.CTkFrame(self, corner_radius=10)
-        self.watch_bar.pack(fill="x", padx=14, pady=(0, 6))
+        watch_bar = ctk.CTkFrame(self, corner_radius=10)
+        watch_bar.pack(fill="x", padx=14, pady=(0, 6))
 
         self.front_app_label = ctk.CTkLabel(
-            self.watch_bar,
+            watch_bar,
             text="最前面: -  |  適用中: デフォルト",
             font=ctk.CTkFont(size=12),
         )
         self.front_app_label.pack(side="left", padx=12, pady=7)
 
         self.prefer_front_var = ctk.BooleanVar(value=True)
-        ctk.CTkCheckBox(self.watch_bar, text="最前面優先", variable=self.prefer_front_var, width=85).pack(
+        ctk.CTkCheckBox(watch_bar, text="最前面優先", variable=self.prefer_front_var, width=85).pack(
             side="right", padx=(0, 8)
         )
-        ctk.CTkButton(
-            self.watch_bar, text="連動ルール設定", width=115, height=28, command=self._open_rules_window
-        ).pack(side="right", padx=(0, 8))
+        ctk.CTkButton(watch_bar, text="連動ルール設定", width=115, height=28, command=self._open_rules_window).pack(
+            side="right", padx=(0, 8)
+        )
 
         main_box = ctk.CTkFrame(self, fg_color="transparent")
         main_box.pack(fill="both", expand=True, padx=14, pady=(0, 6))
@@ -660,5 +565,5 @@ class DesktopRPCApp(ctk.CTk):
 
 
 def run_desktop_app():
-    splash = SplashScreen(on_finished=lambda: DesktopRPCApp().mainloop())
-    splash.mainloop()
+    app = DesktopRPCApp()
+    app.mainloop()
