@@ -1,6 +1,17 @@
 # DisRPC
 Discordのステータスを自由にいじれるソフトです。
 
+## 起動方法
+
+Pythonの依存関係をインストールしてから、次のコマンドで起動します。
+
+```bash
+python -m pip install -r requirements.txt
+python main.py
+```
+
+macOS用アプリはGitHub Actionsから`DisRPC.dmg`としてビルドできます。
+
 ## 利用条件・クレジットについて
 - 本ソフトウェア（DisRPC）の個人利用は歓迎します。
 - 許可のない再配布、転載、商用利用、自作発言は禁止します。

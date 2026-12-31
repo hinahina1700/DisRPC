@@ -1,14 +1,424 @@
+import asyncio
+import base64
+import json
+import queue
+import re
+import shutil
+import subprocess
 import threading
 import time
 import tkinter as tk
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from pathlib import Path
 from tkinter import filedialog
+from typing import List
 
 import customtkinter as ctk
+from pydantic import BaseModel, Field
+from pypresence import Presence
 
-from app.config_manager import AppConfig, AppRule, ButtonItem, StatusProfile, load_config, save_config
-from app.discord_client import DiscordRPCManager
-from app.image_helper import save_local_copy
-from app.watchers.mac_app import get_frontmost_app_name, get_running_app_names
+CONFIG_DIR = Path.home() / "Library" / "Application Support" / "DisRPC"
+CONFIG_PATH = CONFIG_DIR / "config.json"
+LOCAL_IMAGES_DIR = CONFIG_DIR / "local_images"
+APP_VERSION = "0.1.0"
+VERSION_JSON_URL = "https://raw.githubusercontent.com/hinahina1700/DisRPC/main/version.json"
+
+
+class ButtonItem(BaseModel):
+    label: str = ""
+    url: str = ""
+
+
+class StatusProfile(BaseModel):
+    details: str = "作業中・配信準備中"
+    state: str = "オリジナルツール開発中"
+    large_image: str = ""
+    large_text: str = ""
+    small_image: str = ""
+    small_text: str = ""
+    show_elapsed: bool = True
+    start_datetime: str = ""
+    buttons: List[ButtonItem] = Field(default_factory=list)
+
+
+class AppRule(BaseModel):
+    name: str = "新規ルール"
+    app_keyword: str = ""
+    match_mode: str = "running"
+    enabled: bool = True
+    client_id: str = ""
+    details: str = ""
+    state: str = ""
+    start_datetime: str = ""
+    large_image: str = ""
+    large_text: str = ""
+    small_image: str = ""
+    small_text: str = ""
+
+
+class AppConfig(BaseModel):
+    client_id: str = ""
+    enabled: bool = True
+    auto_watch_apps: bool = True
+    prefer_frontmost: bool = True
+    imgbb_api_key: str = ""
+    default_profile: StatusProfile = Field(default_factory=StatusProfile)
+    app_rules: List[AppRule] = Field(default_factory=list)
+
+
+def load_config() -> AppConfig:
+    if not CONFIG_PATH.exists():
+        config = AppConfig()
+        save_config(config)
+        return config
+    try:
+        with CONFIG_PATH.open("r", encoding="utf-8") as file:
+            return AppConfig(**json.load(file))
+    except Exception:
+        return AppConfig()
+
+
+def save_config(config: AppConfig) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    with CONFIG_PATH.open("w", encoding="utf-8") as file:
+        json.dump(config.model_dump(), file, ensure_ascii=False, indent=2)
+
+
+def save_local_copy(src_path: str) -> Path:
+    LOCAL_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+    source = Path(src_path)
+    destination = LOCAL_IMAGES_DIR / source.name
+    if source.resolve() != destination.resolve():
+        shutil.copy2(source, destination)
+    return destination
+
+
+def upload_to_imgbb(file_path: str, api_key: str) -> str:
+    if not api_key.strip():
+        raise ValueError("imgbb APIキーが未設定です。URLを直接入力するかAPIキーを設定してください。")
+    image_data = base64.b64encode(Path(file_path).read_bytes()).decode("ascii")
+    payload = urllib.parse.urlencode(
+        {"key": api_key.strip(), "image": image_data, "name": Path(file_path).stem}
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        "https://api.imgbb.com/1/upload", data=payload, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    if not body.get("success"):
+        raise RuntimeError(f"imgbbアップロード失敗: {body}")
+    data = body.get("data", {})
+    url = data.get("url") or data.get("display_url")
+    if not url:
+        raise RuntimeError("アップロード後の画像URLを取得できませんでした。")
+    return str(url)
+
+
+def get_frontmost_app_name() -> str:
+    script = (
+        'tell application "System Events" to get name of first application process '
+        "whose frontmost is true"
+    )
+    try:
+        result = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        return result.stdout.strip() if result.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def get_running_app_names() -> list[str]:
+    script = (
+        'tell application "System Events" to get name of every application process '
+        "whose background only is false"
+    )
+    try:
+        result = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=4,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return [name.strip() for name in result.stdout.split(",") if name.strip()]
+    except Exception:
+        pass
+    return []
+
+
+def parse_version(version_str: str) -> tuple[int, ...]:
+    parts = []
+    for segment in version_str.strip().lstrip("vV").split("."):
+        digits = "".join(character for character in segment if character.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
+def check_for_updates(root, on_update_available) -> None:
+    def worker() -> None:
+        try:
+            request = urllib.request.Request(VERSION_JSON_URL)
+            with urllib.request.urlopen(request, timeout=2.5) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            if not isinstance(payload, dict):
+                return
+            latest = str(payload.get("version", "")).strip()
+            release_url = str(
+                payload.get("url")
+                or "https://github.com/hinahina1700/DisRPC/releases/latest"
+            ).strip()
+            notes = str(payload.get("notes", "")).strip()
+            if latest and parse_version(latest) > parse_version(APP_VERSION):
+                root.after(0, lambda: on_update_available(latest, release_url, notes))
+        except Exception:
+            return
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def _clean_text_min2(value: str | None) -> str | None:
+    cleaned = value.strip() if value else ""
+    return cleaned[:128] if len(cleaned) >= 2 else None
+
+
+def _clean_str(value: str | None) -> str | None:
+    cleaned = value.strip() if value else ""
+    return cleaned or None
+
+
+def _clean_image(value: str | None) -> str | None:
+    image = _clean_str(value)
+    if not image:
+        return None
+    if image.startswith(("http://", "https://")):
+        return image
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", image):
+        return image
+    return None
+
+
+def _clean_buttons(buttons: list[ButtonItem]) -> list[dict[str, str]]:
+    valid = []
+    for button in buttons:
+        label = button.label.strip()
+        url = button.url.strip()
+        if 1 <= len(label) <= 32 and url.startswith(("http://", "https://")):
+            valid.append({"label": label, "url": url})
+        if len(valid) == 2:
+            break
+    return valid
+
+
+def _safe_start_timestamp(timestamp: int | None) -> int | None:
+    if timestamp is None:
+        return None
+    now = int(time.time())
+    if timestamp < now - 365 * 24 * 60 * 60 or timestamp > now:
+        return now
+    return timestamp
+
+
+def _parse_start_timestamp(
+    start_dt_str: str | None, fallback_ts: int
+) -> tuple[int, str | None]:
+    if not start_dt_str or not start_dt_str.strip():
+        return fallback_ts, None
+    raw = start_dt_str.strip()
+    formats = (
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y/%m/%d %H:%M",
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+    )
+    for date_format in formats:
+        try:
+            timestamp = int(datetime.strptime(raw, date_format).timestamp())
+            if timestamp < 1:
+                return fallback_ts, "開始日時は1970-01-01 00:00:01以降を指定してください。"
+            return timestamp, None
+        except ValueError:
+            continue
+    return fallback_ts, (
+        f"開始日時の形式が不正です（入力: '{raw}'）。"
+        " 'YYYY-MM-DD HH:MM:SS' または 'YYYY-MM-DD' 形式で入力してください。"
+    )
+
+
+class DiscordRPCManager:
+    def __init__(self):
+        self._cmd_queue: queue.Queue = queue.Queue()
+        self._thread = threading.Thread(target=self._worker_loop, daemon=True)
+        self._thread.start()
+        self.connected = False
+        self.last_error = ""
+        self.active_source = "デフォルト"
+
+    def _worker_loop(self) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        rpc: Presence | None = None
+        current_client_id = ""
+        start_timestamp = int(time.time())
+
+        def close_rpc() -> None:
+            nonlocal rpc, current_client_id
+            if rpc is not None:
+                try:
+                    rpc.clear()
+                except Exception:
+                    pass
+                try:
+                    rpc.close()
+                except Exception:
+                    pass
+            rpc = None
+            current_client_id = ""
+            self.connected = False
+
+        def open_rpc(client_id: str) -> bool:
+            nonlocal rpc, current_client_id, start_timestamp
+            close_rpc()
+            try:
+                new_rpc = Presence(client_id, loop=loop)
+                new_rpc.connect()
+                rpc = new_rpc
+                current_client_id = client_id
+                start_timestamp = int(time.time())
+                self.connected = True
+                self.last_error = ""
+                return True
+            except Exception as error:
+                close_rpc()
+                self.last_error = f"Discord接続エラー: {type(error).__name__}: {error}"
+                return False
+
+        def ensure_connected(client_id: str) -> bool:
+            if not client_id:
+                close_rpc()
+                self.last_error = "Application ID (Client ID) が未設定です"
+                return False
+            if rpc is None or current_client_id != client_id or not self.connected:
+                return open_rpc(client_id)
+            return True
+
+        while True:
+            try:
+                action, payload = self._cmd_queue.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            try:
+                if action == "update":
+                    config, matched_rule = payload
+                    if not config.enabled:
+                        close_rpc()
+                        self.last_error = ""
+                        self.active_source = "無効"
+                        continue
+
+                    profile = config.default_profile
+                    target_client_id = (
+                        matched_rule.client_id.strip()
+                        if matched_rule and matched_rule.client_id.strip()
+                        else config.client_id.strip()
+                    )
+                    if not ensure_connected(target_client_id):
+                        continue
+
+                    if matched_rule:
+                        self.active_source = (
+                            f"ルール: {matched_rule.name or matched_rule.app_keyword}"
+                        )
+                        raw_details = matched_rule.details.strip() or profile.details
+                        raw_state = matched_rule.state.strip() or profile.state
+                        raw_start_dt = (
+                            matched_rule.start_datetime.strip()
+                            or profile.start_datetime.strip()
+                        )
+                        large_img = _clean_image(matched_rule.large_image) or _clean_image(
+                            profile.large_image
+                        )
+                        large_text = _clean_text_min2(
+                            matched_rule.large_text
+                        ) or _clean_text_min2(profile.large_text)
+                        small_img = _clean_image(matched_rule.small_image) or _clean_image(
+                            profile.small_image
+                        )
+                        small_text = _clean_text_min2(
+                            matched_rule.small_text
+                        ) or _clean_text_min2(profile.small_text)
+                    else:
+                        self.active_source = "デフォルト"
+                        raw_details = profile.details
+                        raw_state = profile.state
+                        raw_start_dt = profile.start_datetime.strip()
+                        large_img = _clean_image(profile.large_image)
+                        large_text = _clean_text_min2(profile.large_text)
+                        small_img = _clean_image(profile.small_image)
+                        small_text = _clean_text_min2(profile.small_text)
+
+                    date_error = None
+                    effective_start = None
+                    if profile.show_elapsed:
+                        effective_start, date_error = _parse_start_timestamp(
+                            raw_start_dt, start_timestamp
+                        )
+                    rpc_payload = {
+                        "details": _clean_text_min2(raw_details),
+                        "state": _clean_text_min2(raw_state),
+                        "large_image": large_img,
+                        "large_text": large_text if large_img else None,
+                        "small_image": small_img,
+                        "small_text": small_text if small_img else None,
+                        "buttons": _clean_buttons(profile.buttons) or None,
+                        "start": _safe_start_timestamp(effective_start),
+                    }
+                    rpc_payload = {
+                        key: value
+                        for key, value in rpc_payload.items()
+                        if value is not None
+                    }
+
+                    assert rpc is not None
+                    try:
+                        rpc.update(**rpc_payload)
+                        self.connected = True
+                        self.last_error = date_error or ""
+                    except Exception:
+                        if open_rpc(target_client_id) and rpc is not None:
+                            try:
+                                rpc.update(**rpc_payload)
+                                self.connected = True
+                                self.last_error = date_error or ""
+                            except Exception as error:
+                                close_rpc()
+                                self.last_error = (
+                                    f"ステータス更新エラー: {type(error).__name__}: {error}"
+                                )
+                elif action == "disconnect":
+                    close_rpc()
+                    self.last_error = ""
+            except Exception as error:
+                close_rpc()
+                self.last_error = f"ワーカーエラー: {type(error).__name__}: {error}"
+
+    def update_presence(
+        self, config: AppConfig, matched_rule: AppRule | None = None
+    ) -> bool:
+        self._cmd_queue.put(("update", (config, matched_rule)))
+        time.sleep(0.2)
+        return self.connected or not config.enabled
+
+    def disconnect(self) -> None:
+        self._cmd_queue.put(("disconnect", None))
+        time.sleep(0.1)
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -567,3 +977,7 @@ class DesktopRPCApp(ctk.CTk):
 def run_desktop_app():
     app = DesktopRPCApp()
     app.mainloop()
+
+
+if __name__ == "__main__":
+    run_desktop_app()

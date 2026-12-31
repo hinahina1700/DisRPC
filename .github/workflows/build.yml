@@ -1,0 +1,64 @@
+name: Build macOS DMG
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build application bundle
+        run: |
+          pyinstaller --noconfirm --clean --windowed --onefile \
+            --collect-all customtkinter \
+            --icon=assets/icon.icns \
+            --name DisRPC main.py
+          test -d dist/DisRPC.app
+
+      - name: Package DMG
+        run: |
+          hdiutil create \
+            -volname DisRPC \
+            -srcfolder dist/DisRPC.app \
+            -ov \
+            -format UDZO \
+            dist/DisRPC.dmg
+
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            tag_name="${GITHUB_REF_NAME}"
+          else
+            version="$(python -c 'import json; print(json.load(open("version.json"))["version"])')"
+            tag_name="v${version#v}"
+          fi
+
+          if gh release view "$tag_name" >/dev/null 2>&1; then
+            gh release upload "$tag_name" dist/DisRPC.dmg --clobber
+          else
+            gh release create "$tag_name" dist/DisRPC.dmg \
+              --title "DisRPC ${tag_name}" \
+              --generate-notes \
+              --target "$GITHUB_SHA"
+          fi
